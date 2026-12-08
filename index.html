@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>카카오내비 길안내</title>
+<script src="https://t1.kakaocdn.net/kakao_js_sdk/2.8.5/kakao.min.js"
+  integrity="sha384-v6JKY3z4FUkWq21oZDHZe74YvuPk/WUrVLrDHTBojHXClOSa3iXy7sCXPY1jkFbj"
+  crossorigin="anonymous"></script>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1d1f23; --muted:#6b7280; --card:#fff; --line:#e5e7eb; --accent:#fee500; --accent-fg:#191919; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#16181c; --fg:#eceef1; --muted:#9aa0a8; --card:#1f2228; --line:#2e323a; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .addr { font-size:17px; font-weight:600; word-break:keep-all; margin:0 0 8px; }
+  .status { color:var(--muted); margin:0; }
+  button, .sub { display:block; width:100%; margin-top:12px; padding:14px; border-radius:10px; font-size:16px; text-align:center; text-decoration:none; cursor:pointer; }
+  #go { background:var(--accent); color:var(--accent-fg); border:0; font-size:18px; font-weight:700; }
+  #go:disabled { opacity:.45; cursor:default; }
+  .sub { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  .note { color:var(--muted); font-size:13px; margin-top:16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>카카오내비 길안내</h1>
+  <div class="card">
+    <p id="addr" class="addr">-</p>
+    <p id="status" class="status">주소를 확인하는 중입니다…</p>
+  </div>
+  <button id="go" disabled>카카오내비로 안내 시작</button>
+  <button id="copy" class="sub">주소 복사</button>
+  <a id="map" class="sub" href="#" rel="noreferrer">카카오맵에서 보기</a>
+  <p class="note">휴대폰에 카카오내비 앱이 있어야 열립니다. 앱이 열리지 않으면 크롬이나 삼성 인터넷에서 이 페이지를 열어 주세요.
+    주소는 이미 복사되어 있으니 카카오내비 검색창에 붙여 넣으셔도 됩니다.</p>
+</main>
+<script>
+(function () {
+  // JavaScript 키는 카카오에 등록한 도메인(https://hantae-ho.github.io)에서만 동작합니다.
+  // REST API 키·Admin 키는 절대 이 파일에 넣지 마십시오.
+  var KAKAO_JS_KEY = '0c691d3576fea4faff2d9d1a7bda0719';
+  var DEST_NAME = '방문지'; // 대상자 이름은 넘기지 않음
+
+  var $ = function (id) { return document.getElementById(id); };
+  var setStatus = function (text) { $('status').textContent = text; };
+
+  // 주소는 # 뒤에서 읽고(서버로 전송되지 않음), 읽은 즉시 주소창·방문기록에서 지운다.
+  var address = (new URLSearchParams(location.hash.slice(1)).get('q') || '').trim();
+  history.replaceState(null, '', location.pathname);
+  // 이 페이지가 열린 탭에 새 주소(#q=…)가 다시 전달되면 새로 읽어 들인다.
+  window.addEventListener('hashchange', function () { location.reload(); });
+
+  if (!address) {
+    $('addr').textContent = '전달된 주소가 없습니다';
+    setStatus('사례관리 플러그인의 "카카오내비" 버튼으로 열어 주세요.');
+    $('copy').style.display = 'none';
+    $('map').style.display = 'none';
+    return;
+  }
+
+  $('addr').textContent = address;
+  $('map').href = 'https://map.kakao.com/link/search/' + encodeURIComponent(address);
+  $('copy').addEventListener('click', function () {
+    navigator.clipboard.writeText(address)
+      .then(function () { setStatus('주소를 복사했습니다. 카카오내비 검색창에 붙여 넣으세요.'); })
+      .catch(function () { setStatus('복사하지 못했습니다. 주소를 길게 눌러 복사해 주세요.'); });
+  });
+
+  // 층·호수·괄호 등 상세주소 때문에 검색이 안 될 때를 대비한 후보 목록
+  function addressCandidates(text) {
+    var base = text.replace(/\([^)]*\)/g, ' ').split(/[,，]/)[0].replace(/\s+/g, ' ').trim();
+    var tokens = base.split(' ');
+    var cut = tokens.findIndex(function (t) { return /^(지하)?\d+(층|호)$|^\d+동$/.test(t); });
+    var trimmed = cut > 0 ? tokens.slice(0, cut).join(' ') : base;
+    return [text, base, trimmed].filter(function (v, i, arr) { return v && arr.indexOf(v) === i; });
+  }
+
+  function geocode(list, done) {
+    var geocoder = new kakao.maps.services.Geocoder();
+    var places = new kakao.maps.services.Places();
+    var OK = kakao.maps.services.Status.OK;
+    var i = 0;
+    (function next() {
+      if (i < list.length) {
+        geocoder.addressSearch(list[i++], function (res, status) {
+          if (status === OK && res.length) return done(res[0]);
+          next();
+        });
+      } else {
+        places.keywordSearch(list[list.length - 1], function (res, status) {
+          done(status === OK && res.length ? res[0] : null);
+        });
+      }
+    })();
+  }
+
+  function fail(reason) {
+    setStatus(reason + ' 주소를 복사해 카카오내비에서 직접 검색해 주세요.');
+  }
+
+  if (!window.Kakao) return fail('카카오 SDK를 불러오지 못했습니다.');
+  try { if (!Kakao.isInitialized()) Kakao.init(KAKAO_JS_KEY); } catch (e) { return fail('카카오 초기화에 실패했습니다.'); }
+
+  var mapSdk = document.createElement('script');
+  mapSdk.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + KAKAO_JS_KEY + '&libraries=services&autoload=false';
+  mapSdk.onerror = function () { fail('카카오 지도 기능을 불러오지 못했습니다.'); };
+  mapSdk.onload = function () {
+    kakao.maps.load(function () {
+      geocode(addressCandidates(address), function (hit) {
+        if (!hit) return fail('주소로 위치를 찾지 못했습니다.');
+        var x = Number(hit.x), y = Number(hit.y); // x = 경도, y = 위도
+        setStatus('위치를 찾았습니다. 아래 버튼을 눌러 안내를 시작하세요.');
+        $('go').disabled = false;
+        $('go').onclick = function () {
+          try {
+            Kakao.Navi.start({ name: DEST_NAME, x: x, y: y, coordType: 'wgs84' });
+          } catch (e) {
+            fail('카카오내비를 열지 못했습니다.');
+          }
+        };
+      });
+    });
+  };
+  document.head.appendChild(mapSdk);
+})();
+</script>
+</body>
+</html>
